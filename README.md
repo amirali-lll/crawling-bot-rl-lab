@@ -26,27 +26,27 @@ python -m pip install -r requirements.txt
 jupyter lab
 ```
 
-Open the notebooks in order:
+Open the two introductory notebooks in order:
 
 1. [`00_first_contact.ipynb`](notebooks/00_first_contact.ipynb) — connect from Python, check communication, and inspect a read-only snapshot.
-2. [`01_observe_and_log.ipynb`](notebooks/01_observe_and_log.ipynb) — collect and save a short read-only telemetry sample.
-3. [`02_open_project.ipynb`](notebooks/02_open_project.ipynb) — design an original learning project.
+2. [`01_observe_and_log.ipynb`](notebooks/01_observe_and_log.ipynb) — inspect the complete streamed telemetry record and save a sample.
 
-## Live visualizer
+## Complete reference visualizer
 
-The read-only dashboard uses the same `crawlingbot` client as the notebooks:
+The dashboard uses the `crawlingbot` client for live serial/TCP reads and typed telemetry frames. It has six time-series panels, dead-reckoned path and heading instruments, a boot/telemetry checklist, a live signal summary, field inspection, CSV logging, and a command console.
 
 ```bash
-python tools/robot_visualizer.py --demo   # try the UI without hardware
+python tools/robot_visualizer.py --demo   # try the complete dashboard without hardware
 python tools/robot_visualizer.py --tcp    # use the lab's TCP endpoint
 python tools/robot_visualizer.py --serial auto
+python tools/robot_visualizer.py --list-ports
 ```
 
-It plots attitude, linear acceleration, and gyro data and shows the latest values. It requests telemetry only; it has no motor controls. See [`tools/README.md`](tools/README.md) for keyboard shortcuts and options.
+The visualizer requests the stream at 10 Hz by default. It displays all 50 fields available in the current stream schema (`i` toggles the field readout) and logs the wide telemetry CSV plus a command/diagnostic event sidecar with `--log`. Basic read/status commands work on a live robot. **ACT/PARK are disabled unless `--enable-actuation` and instructor-approved down/up limits are supplied; CAL/SETID require `--enable-maintenance`.** Slider movement alone never sends an action. See [`tools/README.md`](tools/README.md) for commands, rates, safety gates, and data caveats.
 
 ## Student project
 
-Students choose and justify their own task, state representation, actions, reward/objective, learning method, and evaluation. The notebooks provide an interface reference and research questions, not a prescribed RL solution. Keep experiment logs and explain design decisions, limitations, and unsuccessful trials.
+This first version focuses on learning the robot interface and understanding its data. It does not include the RL project-design notebook yet. Later project work can leave the task, state representation, actions, reward/objective, learning method, and evaluation to students to investigate and justify rather than presenting a pre-made solution.
 
 The reference client is [`crawlingbot`](https://pypi.org/project/crawlingbot/). TCP support uses Python's standard library; the `serial` extra installs `pyserial` for USB serial connections.
 
