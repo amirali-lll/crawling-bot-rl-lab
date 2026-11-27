@@ -1,0 +1,4 @@
+jupyterlab>=4.2,<5
+ipykernel>=6,<7
+crawlingbot[serial]==1.0.0
+matplotlib>=3.8,<4

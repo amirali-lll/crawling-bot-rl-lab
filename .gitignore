@@ -1,0 +1,11 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.DS_Store
+.vscode/
+
+# Keep collected robot logs local unless a course task explicitly asks to submit them.
+data/raw/*
+!data/raw/.gitkeep
