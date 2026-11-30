@@ -33,7 +33,6 @@ class Config:
     # ---- ranges -----------------------------------------------------------
     presets: RangePresets = field(default_factory=RangePresets)
     preset: str = "overview"
-    theme: str = "light"
 
     # ---- top-down ---------------------------------------------------------
     trail_s: float = 120.0
@@ -45,10 +44,6 @@ class Config:
     euler_signs: tuple = (1, 1, 1)
     heading_offset_deg: float = 270.0
     park_angles: tuple = (180, 180)
-    allow_actuation: bool = False
-    allow_maintenance: bool = False
-    down_limits: tuple = (0, 180)
-    up_limits: tuple = (0, 180)
 
     # ---- console ----------------------------------------------------------
     send_hz: int = 20
@@ -60,7 +55,7 @@ class Config:
     # a nudge the viewer just sits on an empty port, so ask once data stops
     # arriving. 0 disables the request entirely.
     auto_stream: bool = True
-    auto_stream_hz: int = 10
+    auto_stream_hz: int = 50
     # Give the robot a moment to announce itself before nagging it for a stream.
     stream_grace_s: float = 3.0
 

@@ -74,7 +74,6 @@ class CommandConsole:
         self._pending: Optional[str] = None       # command awaiting a reply
         self._deadline = 0.0
         self._timeout = 2.5
-        self._blocking_timeout = 900.0  # full guided CAL can take several minutes
 
         # A blocking command (CAL) reports a result when its worker finishes.
         self._result_queue: queue.SimpleQueue = queue.SimpleQueue()
@@ -96,8 +95,7 @@ class CommandConsole:
                 # Only one command in flight: a second would confuse replies.
                 return None
             self._pending = command if action.needs_reply else None
-            timeout = self._blocking_timeout if action.blocking else self._timeout
-            self._deadline = time.monotonic() + timeout
+            self._deadline = time.monotonic() + self._timeout
         self.busy_key = action.key if action.blocking else None
         self.last_command = command
         self._send(command)

@@ -11,6 +11,7 @@ from typing import Optional
 import numpy as np
 
 from .console import (
+    BUTTON_COLORS,
     CAL_STAGES,
     ActionResult,
     CommandConsole,
@@ -33,8 +34,9 @@ from .drawing import (
 )
 from .health import FAIL, OK, UNKNOWN, WARN, HealthReport
 from .panels import PANELS, STILL_CHECK_NAMES, X_C, Y_C, Z_C
-from .telemetry import CH, DEFAULT_FIELDS, FIELD_INFO, LineParser, Ring
-from .themes import THEMES
+from .telemetry import CH, LineParser, Ring
+
+STATE_COLORS = {OK: "#2ca02c", WARN: "#d98200", FAIL: "#d62728", UNKNOWN: "0.45"}
 
 
 def _fmt(value, spec: str, unit: str) -> str:
@@ -49,11 +51,6 @@ class App:
         self.queue = out_queue
         self.logger = logger
         self.mode = mode
-        self.palette = THEMES.get(cfg.theme, THEMES["light"])
-        self.inspect_fields = False
-        self.field_fig = None
-        self.field_table = None
-        self.field_names: list[str] = []
 
         capacity = int(
             max(cfg.buffer_s, max(cfg.window_steps), cfg.trail_s) * cfg.max_rate_hz
@@ -68,10 +65,6 @@ class App:
         self.paused = False
         self.last_row: Optional[np.ndarray] = None
         self.receiving_since: Optional[float] = None
-        self.plot_last_time: Optional[float] = None
-        self.hover_panel: Optional[object] = None
-        self.hover_time: Optional[float] = None
-        self.hover_widgets = []
 
         self.zero = np.zeros(2)
         self.zero_t = -math.inf
@@ -102,29 +95,10 @@ class App:
         self._closed = False
         self.buttons = {}
         self._build()
-        self._refresh_control_availability()
 
     # ------------------------------------------------------------------ input
     def _send_command(self, command: str) -> bool:
         return self.source.send(command)
-
-    def _theme_color(self, color: str) -> str:
-        palette = self.palette
-        roles = {X_C: "x", Y_C: "y", Z_C: "z", "#666666": "neutral"}
-        if color in roles:
-            return palette["series"][roles[color]]
-        status_roles = {
-            "#0aac23": "ok", "#fbb315": "warn", "#f18a59": "serious",
-            "#dc3c3d": "fail", "#d62728": "fail", "#c0392b": "fail",
-            "#e08a00": "warn", "#7b3fa0": "unknown", "#8c5bbf": "unknown",
-        }
-        if color in status_roles:
-            return palette["status"][status_roles[color]]
-        if color in ("k", "0.15", "0.25"):
-            return palette["primary"]
-        if color in ("0.28", "0.35", "0.4", "0.45", "0.55"):
-            return palette["secondary"]
-        return color
 
     # ------------------------------------------------------------------ build
     def _build(self) -> None:
@@ -135,25 +109,13 @@ class App:
         from matplotlib.colors import to_rgba
 
         cfg = self.cfg
-        palette = self.palette
-        plt.rcParams.update({
-            "font.family": "sans-serif",
-            "font.size": 8,
-            "axes.titlesize": 9.5,
-            "axes.titleweight": "bold",
-            "text.color": palette["primary"],
-            "axes.labelcolor": palette["secondary"],
-            "xtick.color": palette["secondary"],
-            "ytick.color": palette["secondary"],
-            "axes.edgecolor": palette["baseline"],
-            "axes.facecolor": palette["surface"],
-            "figure.facecolor": palette["page"],
-            "grid.color": palette["grid"],
-        })
-        self.fig = fig = plt.figure(figsize=cfg.figsize, facecolor=palette["page"])
+        plt.rcParams.update(
+            {"font.size": 8, "axes.titlesize": 9.5, "axes.titleweight": "bold"}
+        )
+        self.fig = fig = plt.figure(figsize=cfg.figsize)
         self.plt = plt
         try:
-            fig.canvas.manager.set_window_title("Crawling Bot — complete reference visualizer")
+            fig.canvas.manager.set_window_title("Crawling Bot V2 - robot visualizer")
         except Exception:
             pass
 
@@ -183,7 +145,7 @@ class App:
                 (artist,) = target.plot(
                     [],
                     [],
-                    color=self._theme_color(line.color),
+                    color=line.color,
                     alpha=line.alpha,
                     lw=line.lw,
                     ls=line.ls,
@@ -209,20 +171,9 @@ class App:
                 )
             clipped = ax.text(
                 0.995, 0.03, "", transform=ax.transAxes, ha="right", va="bottom",
-                color=self.palette["status"]["fail"], fontsize=7.5, fontweight="bold",
+                color="#d62728", fontsize=7.5, fontweight="bold",
             )
             self.blit.add(clipped)
-            crosshair = ax.axvline(0, color=self.palette["secondary"], lw=0.8,
-                                   alpha=0.8, visible=False, zorder=4)
-            hover_text = ax.text(
-                0.985, 0.94, "", transform=ax.transAxes, ha="right", va="top",
-                fontsize=6.4, color=self.palette["primary"], visible=False,
-                bbox={"boxstyle": "round,pad=0.35", "facecolor": self.palette["surface"],
-                      "edgecolor": self.palette["border"], "linewidth": 0.7, "alpha": 0.96},
-                zorder=5,
-            )
-            self.blit.add(crosshair, hover_text)
-            self.hover_widgets.append((panel, ax, crosshair, hover_text))
             self.plots.append((panel, ax, ax_right, artists, clipped))
 
         # The path is square, so it gets a fixed slot rather than a grid cell.
@@ -242,29 +193,22 @@ class App:
 
         fig.text(
             0.045, 0.012,
-            "space = pause   [ ] = window   m = range preset   z = relative zero   "
-            "|  i = all stream fields   ·  ACT/PARK require approved limits; CAL/SETID are staff-only",
-            fontsize=7.1, color=self.palette["secondary"],
+            "space = pause   [ ] = window   m = range preset   z = zero position   "
+            "|  buttons below send real commands",
+            fontsize=7.5, color="0.4",
         )
 
         fig.canvas.mpl_connect("key_press_event", self._on_key)
-        fig.canvas.mpl_connect("motion_notify_event", self._on_motion)
-        fig.canvas.mpl_connect("figure_leave_event", lambda _e: self._hide_hover())
         fig.canvas.mpl_connect("close_event", lambda _e: self.shutdown())
         self._apply_ranges()
         self._apply_window()
 
     def _style_panel(self, ax, panel, is_bottom: bool) -> None:
-        ax.set_title(panel.title, loc="left", color=self.palette["primary"])
-        ax.set_ylabel(panel.ylabel, color=self.palette["secondary"])
-        ax.grid(axis="y", color=self.palette["grid"], linewidth=0.7, linestyle="-")
-        ax.axhline(0, color=self.palette["baseline"], lw=0.7, alpha=0.9)
-        for side in ("top", "right"):
-            ax.spines[side].set_visible(False)
-        for side in ("left", "bottom"):
-            ax.spines[side].set_color(self.palette["baseline"])
-            ax.spines[side].set_linewidth(0.7)
-        ax.tick_params(labelsize=7, colors=self.palette["secondary"])
+        ax.set_title(panel.title, loc="left")
+        ax.set_ylabel(panel.ylabel)
+        ax.grid(alpha=0.28)
+        ax.axhline(0, color="k", lw=0.55, alpha=0.3)
+        ax.tick_params(labelsize=7)
         if is_bottom:
             ax.set_xlabel("seconds ago  (0 = now)", fontsize=7.5)
         else:
@@ -279,8 +223,8 @@ class App:
     def _build_robot_3d(self, ax, Poly3DCollection, to_rgba) -> None:
         cfg = self.cfg
         self.ax3d = ax
-        ax.set_title("Estimated orientation   (N up, E right; yaw is magnetic)",
-                     fontsize=9.2, fontweight="bold", pad=0, color=self.palette["primary"])
+        ax.set_title("Robot orientation   (N up, E right, teal = front)",
+                     fontsize=9.2, fontweight="bold", pad=0)
         ax.set_xlim(-1, 1)
         ax.set_ylim(-1, 1)
         ax.set_zlim(-1, 1)
@@ -294,17 +238,15 @@ class App:
         ax.tick_params(labelsize=5.5, pad=-2)
         ax.view_init(elev=22, azim=-58)
 
-        base = self.palette["border"]
-        top = self.palette["series"]["x"]
-        front = self.palette["series"]["z"]
-        colors = [to_rgba(c, 0.72) for c in (base, base, base, front, base, top)]
+        base, top, front = "#e8873a", "#f4b66f", "#2a9d8f"
+        colors = [to_rgba(c, 0.9) for c in (base, base, base, front, base, top)]
         self.poly = Poly3DCollection(
             box_faces(np.eye(3), cfg.box_size), facecolors=colors,
-            edgecolors=self.palette["primary"], linewidths=0.7,
+            edgecolors="k", linewidths=0.7,
         )
         ax.add_collection3d(self.poly)
         self.axis_lines = [
-            ax.plot([0, 0], [0, 0], [0, 0], color=self._theme_color(color), lw=2.5)[0]
+            ax.plot([0, 0], [0, 0], [0, 0], color=color, lw=2.5)[0]
             for color in (X_C, Y_C, Z_C)
         ]
         self.t_rpy = ax.text2D(
@@ -318,16 +260,16 @@ class App:
         ax.set_xlim(-1.66, 1.66)
         ax.set_ylim(-2.58, 1.46)
         ax.axis("off")
-        ax.set_title("Magnetic heading estimate (not true north)", fontsize=9.2,
-                     fontweight="bold", pad=2, color=self.palette["primary"])
-        ax.add_patch(Circle((0, 0), 1.0, fill=False, ec=self.palette["baseline"], lw=1.2))
+        ax.set_title("Heading   0° = north, clockwise", fontsize=9.2,
+                     fontweight="bold", pad=2)
+        ax.add_patch(Circle((0, 0), 1.0, fill=False, ec="0.35", lw=1.2))
         for degrees in range(0, 360, 10):
             theta = math.radians(degrees)
             inner = 0.86 if degrees % 90 == 0 else (0.92 if degrees % 30 == 0 else 0.96)
             ax.plot(
                 [inner * math.sin(theta), math.sin(theta)],
                 [inner * math.cos(theta), math.cos(theta)],
-                color=self.palette["baseline"],
+                color="0.35",
                 lw=1.4 if degrees % 90 == 0 else 0.7,
             )
             if degrees % 90 == 0:
@@ -335,20 +277,20 @@ class App:
                 ax.text(
                     1.3 * math.sin(theta), 1.3 * math.cos(theta),
                     f"{cardinal}\n{degrees}°", fontsize=6.5, ha="center", va="center",
-                    color=self.palette["primary"], fontweight="bold", linespacing=0.95,
+                    color="0.25", fontweight="bold", linespacing=0.95,
                 )
             elif degrees % 30 == 0:
                 ax.text(
                     1.15 * math.sin(theta), 1.15 * math.cos(theta), f"{degrees}",
-                    fontsize=6, ha="center", va="center", color=self.palette["secondary"],
+                    fontsize=6, ha="center", va="center", color="0.45",
                 )
 
-        (self.dial_arc,) = ax.plot([], [], color=self.palette["series"]["neutral"], lw=4.5, alpha=0.3)
-        self.dial_body = ax.add_patch(Polygon(ICON_BODY, closed=True, fc=self.palette["border"], ec=self.palette["primary"], lw=1.0, zorder=3))
-        self.dial_nose = ax.add_patch(Polygon(ICON_NOSE, closed=True, fc=self.palette["series"]["z"], ec=self.palette["primary"], lw=1.0, zorder=4))
-        (self.dial_right,) = ax.plot([], [], color=self.palette["series"]["x"], lw=4.0, solid_capstyle="butt", zorder=5)
-        (self.dial_needle,) = ax.plot([], [], color=self.palette["series"]["y"], lw=2.2, zorder=3)
-        self.dial_head = ax.add_patch(Polygon(ICON_HEAD, closed=True, fc=self.palette["series"]["y"], ec=self.palette["series"]["y"], zorder=3))
+        (self.dial_arc,) = ax.plot([], [], color="#7b3fa0", lw=4.5, alpha=0.3)
+        self.dial_body = ax.add_patch(Polygon(ICON_BODY, closed=True, fc="#e8873a", ec="k", lw=1.0, zorder=3))
+        self.dial_nose = ax.add_patch(Polygon(ICON_NOSE, closed=True, fc=Y_C, ec="k", lw=1.0, zorder=4))
+        (self.dial_right,) = ax.plot([], [], color=X_C, lw=4.0, solid_capstyle="butt", zorder=5)
+        (self.dial_needle,) = ax.plot([], [], color="#2a9d8f", lw=2.2, zorder=3)
+        self.dial_head = ax.add_patch(Polygon(ICON_HEAD, closed=True, fc="#2a9d8f", ec="#2a9d8f", zorder=3))
         self.t_head_big = ax.text(0.0, -1.95, "", ha="center", va="center",
                                   fontsize=14, fontweight="bold")
         # One combined line: the raw yaw and the turn rate read together.
@@ -361,8 +303,8 @@ class App:
 
     def _build_topdown(self, ax) -> None:
         """Dead-reckoned path, drawn on a north-up map."""
-        ax.set_title("Relative dead-reckoned path (drifts; not localization)",
-                     loc="left", color=self.palette["primary"])
+        ax.set_title("Top-down path (dead reckoning, relative to the zero point)",
+                     loc="left")
         ax.set_xlabel("Δ east (m)", fontsize=7)
         ax.set_ylabel("Δ north (m)", fontsize=7)
         ax.grid(alpha=0.28)
@@ -370,10 +312,10 @@ class App:
         ax.set_xlim(-0.5, 0.5)
         ax.set_ylim(-0.5, 0.5)
         ax.tick_params(labelsize=7)
-        ax.plot([0], [0], "o", color=self.palette["series"]["neutral"], ms=6, label="zero")
-        (self.td_trail,) = ax.plot([], [], color=self.palette["series"]["x"], lw=1.8, label="path")
-        (self.td_now,) = ax.plot([], [], "x", color=self.palette["series"]["y"], ms=8, mew=2, label="now")
-        (self.td_head,) = ax.plot([], [], color=self.palette["series"]["z"], lw=2.5,
+        ax.plot([0], [0], "o", color="#2ca02c", ms=6, label="zero")
+        (self.td_trail,) = ax.plot([], [], color="#8c5bbf", lw=1.8, label="path")
+        (self.td_now,) = ax.plot([], [], "x", color="#d62728", ms=8, mew=2, label="now")
+        (self.td_head,) = ax.plot([], [], color="#2a9d8f", lw=2.5,
                                   solid_capstyle="round", label="heading")
         # The panel keeps an equal aspect, so it is much narrower than its grid
         # slot. Put the legend in the horizontal slack beside it: inside the
@@ -387,8 +329,7 @@ class App:
 
     def _build_health(self, ax) -> None:
         ax.axis("off")
-        ax.set_title("Telemetry/boot checks · not a safety certificate", loc="left", fontsize=9.5,
-                     color=self.palette["primary"])
+        ax.set_title("Health checks", loc="left", fontsize=9.5)
         self.t_verdict = ax.text(
             0.0, 0.99, "", transform=ax.transAxes, va="top",
             fontsize=10.5, fontweight="bold", family="monospace",
@@ -410,20 +351,19 @@ class App:
             label = ax.text(0.045, y, "", transform=ax.transAxes, va="center",
                             fontsize=7.6, fontweight="bold")
             detail = ax.text(0.30, y, "", transform=ax.transAxes, va="center",
-                             fontsize=7.2, family="monospace", color=self.palette["secondary"])
+                             fontsize=7.2, family="monospace", color="0.35")
             self.health_rows.append((key, icon, label, detail))
         self.blit.add(self.t_verdict, *[a for _k, i, l, d in self.health_rows for a in (i, l, d)])
 
     def _build_summary(self, ax) -> None:
         ax.axis("off")
-        ax.set_title("Live state / press i for full field table", loc="left", fontsize=9.5,
-                     color=self.palette["primary"])
+        ax.set_title("Live state", loc="left", fontsize=9.5)
         self.t_summary = ax.text(
             0.0, 0.96, "", transform=ax.transAxes, va="top",
-            fontsize=6.2, family="monospace", linespacing=1.05,
+            fontsize=7.6, family="monospace", linespacing=1.45,
         )
         self.t_stream = self.fig.text(
-            0.635, 0.296, "", fontsize=7.2, family="monospace", color=self.palette["secondary"],
+            0.635, 0.296, "", fontsize=7.2, family="monospace", color="0.4",
             va="center",
         )
         self.blit.add(self.t_summary, self.t_stream)
@@ -431,28 +371,21 @@ class App:
     # ---------------------------------------------------------------- console
     def _build_console(self, fig, Slider, Button, TextBox) -> None:
         cfg = self.cfg
-        fig.text(0.635, 0.272, "COMMAND CONSOLE · typed client methods · movement gated",
-                 fontsize=8.2, fontweight="bold", color=self.palette["primary"])
+        fig.text(0.635, 0.272, "COMMAND CONSOLE", fontsize=8.8, fontweight="bold", color="0.25")
 
-        # Movement controls start inert. Explicit CLI opt-in and robot-specific
-        # limits are required before the sliders or ACT/PARK buttons can enable.
-        dmin, dmax = cfg.down_limits
-        umin, umax = cfg.up_limits
+        # legs
         self.sl_down = Slider(
-            fig.add_axes([0.695, 0.238, 0.235, 0.021]), "down leg", dmin, dmax,
-            valinit=min(max(90, dmin), dmax), valstep=1, valfmt="%d°",
-            color=self.palette["series"]["y"],
+            fig.add_axes([0.695, 0.238, 0.235, 0.021]), "down leg", 0, 180,
+            valinit=90, valstep=1, valfmt="%d°", color=Y_C,
         )
         self.sl_up = Slider(
-            fig.add_axes([0.695, 0.209, 0.235, 0.021]), "up leg", umin, umax,
-            valinit=min(max(90, umin), umax), valstep=1, valfmt="%d°",
-            color=self.palette["series"]["z"],
+            fig.add_axes([0.695, 0.209, 0.235, 0.021]), "up leg", 0, 180,
+            valinit=90, valstep=1, valfmt="%d°", color=Z_C,
         )
         self.sl_down.on_changed(lambda _v: self._mark("d"))
         self.sl_up.on_changed(lambda _v: self._mark("u"))
 
-        self.legs_text = fig.text(0.637, 0.243, "TARGET ANGLES", fontsize=7.6,
-                                  color=self.palette["secondary"], va="center")
+        self.legs_text = fig.text(0.637, 0.243, "LEGS", fontsize=7.6, color="0.4", va="center")
 
         # SETID entry
         self.tb_setid = TextBox(
@@ -460,17 +393,8 @@ class App:
             textalignment="center",
         )
         self.tb_setid.label.set_fontsize(7.6)
-        self.tb_setid.label.set_color(self.palette["secondary"])
-        self.tb_setid.ax.set_facecolor(self.palette["surface"])
-        self.tb_setid.text_disp.set_color(self.palette["primary"])
 
-        self.button_colors = {
-            "idle": self.palette["surface"],
-            "busy": self.palette["status"]["warn"],
-            "ok": self.palette["status"]["ok"],
-            "err": self.palette["status"]["fail"],
-        }
-        # ACT sends only after an explicit click; moving a slider alone sends nothing.
+        # Action buttons: 5 per row. ACT reads the sliders at click time.
         actions = action_set(lambda: (self.sl_down.val, self.sl_up.val))
         self._actions = {action.key: action for action in actions}
         specs = [
@@ -480,72 +404,29 @@ class App:
         ]
         left, top, width, height, gap = 0.637, 0.150, 0.0655, 0.029, 0.0045
         self._button_specs = {}
-        self._button_state = {key: "idle" for key, _label in specs}
         for index, (key, label) in enumerate(specs):
             row, col = divmod(index, 5)
             x = left + col * (width + gap)
             y = top - row * (height + 0.007)
             button = Button(fig.add_axes([x, y, width, height]), label,
-                            color=self.button_colors["idle"], hovercolor=self.palette["baseline"])
+                            color=BUTTON_COLORS["idle"], hovercolor="0.82")
             button.label.set_fontsize(6.9)
-            button.label.set_color(self.palette["primary"])
             button.on_clicked(lambda _event, k=key: self._on_action(k))
             self.buttons[key] = button
             self._button_specs[key] = label
 
         self.t_reply = fig.text(
-            0.637, 0.092, "", fontsize=7.3, family="monospace", color=self.palette["primary"],
+            0.637, 0.092, "", fontsize=7.3, family="monospace", color="0.28",
             va="top", wrap=True,
         )
         self.t_history = fig.text(
-            0.637, 0.058, "", fontsize=6.6, family="monospace", color=self.palette["secondary"],
+            0.637, 0.058, "", fontsize=6.6, family="monospace", color="0.45",
             va="top", linespacing=1.3,
         )
         self.blit.add(self.t_reply, self.t_history, self.legs_text)
 
     # ----------------------------------------------------------------- events
-    def _command_is_enabled(self, key: str) -> bool:
-        if not getattr(self.source, "accepts_commands", False):
-            return False
-        if key in ("act", "park"):
-            if not self.cfg.allow_actuation:
-                return False
-            snapshot = getattr(self.source, "snapshot", None)
-            if snapshot is None or not snapshot.calibrated:
-                return False
-            if key == "park":
-                return 180 in self.cfg.down_limits and 180 in self.cfg.up_limits
-        if key in ("cal", "setid"):
-            return self.cfg.allow_maintenance
-        return True
-
-    def _refresh_control_availability(self) -> None:
-        for key, button in self.buttons.items():
-            enabled = self._command_is_enabled(key)
-            button.set_active(enabled)
-            color = self.button_colors[self._button_state[key]] if enabled else self.palette["page"]
-            button.color = color
-            button.ax.set_facecolor(color)
-            button.label.set_color(self.palette["primary"] if enabled else self.palette["secondary"])
-        active = self._command_is_enabled("act")
-        self.sl_down.set_active(active)
-        self.sl_up.set_active(active)
-        self.sl_down.ax.set_alpha(1.0 if active else 0.42)
-        self.sl_up.ax.set_alpha(1.0 if active else 0.42)
-        setid_enabled = self._command_is_enabled("setid")
-        self.tb_setid.set_active(setid_enabled)
-        self.tb_setid.ax.set_alpha(1.0 if setid_enabled else 0.42)
-
     def _on_action(self, key: str) -> None:
-        if not self._command_is_enabled(key):
-            if key in ("act", "park"):
-                message = "Movement disabled: require live robot, calibrated flag, --enable-actuation, and approved ranges."
-            elif key in ("cal", "setid"):
-                message = f"{key.upper()} is instructor-only; use --enable-maintenance."
-            else:
-                message = "This command is unavailable in demo/replay mode."
-            self._set_reply(message)
-            return
         action = self._actions[key]
         if key == "setid":
             text = self.tb_setid.text.strip()
@@ -576,9 +457,8 @@ class App:
         if button is None:
             return
         try:
-            self._button_state[key] = state
-            button.color = self.button_colors[state]
-            button.ax.set_facecolor(self.button_colors[state])
+            button.color = BUTTON_COLORS[state]
+            button.ax.set_facecolor(BUTTON_COLORS[state])
         except Exception:
             pass
         self._need_full = True
@@ -586,135 +466,6 @@ class App:
     def _set_reply(self, text: str) -> None:
         self.t_reply.set_text(text)
         self._need_full = True
-
-    def _on_motion(self, event) -> None:
-        if event.inaxes not in [plot[1] for plot in self.plots] or event.xdata is None or self.plot_last_time is None:
-            self._hide_hover()
-            return
-        panel = next(panel for panel, ax, *_rest in self.plots if ax is event.inaxes)
-        self.hover_panel = panel
-        self._render_hover(panel, self.plot_last_time + float(event.xdata))
-
-    def _render_hover(self, panel, target_time: float) -> None:
-        if self.ring.n == 0 or self.plot_last_time is None:
-            self._hide_hover()
-            return
-        data = self.ring.window(-math.inf)
-        if data is None or data.shape[1] == 0:
-            self._hide_hover()
-            return
-        sample_times = data[CH["t"]]
-        index = int(np.argmin(np.abs(sample_times - target_time)))
-        selected_time = float(sample_times[index])
-        x = selected_time - self.plot_last_time
-        if x < -self.cfg.window_steps[self.window_index] or x > 0.1:
-            self._hide_hover()
-            return
-        sample = data[:, index]
-        self.hover_time = selected_time
-        for panel_item, _ax, crosshair, tooltip in self.hover_widgets:
-            crosshair.set_xdata([x, x])
-            crosshair.set_visible(True)
-            if panel_item is panel:
-                details = [f"{abs(x):.2f} s ago"]
-                for line in panel.lines:
-                    value = sample[CH[line.field]]
-                    if line.scale != 1.0 or line.offset != 0.0:
-                        value = value * line.scale + line.offset
-                    label = line.label.lstrip("_")
-                    details.append(f"{label}: {_fmt(value, '.3g', panel.ylabel)}")
-                tooltip.set_text("\n".join(details))
-                tooltip.set_visible(True)
-            else:
-                tooltip.set_visible(False)
-        self._need_full = True
-
-    def _hide_hover(self) -> None:
-        if self.hover_panel is None and self.hover_time is None:
-            return
-        self.hover_panel = None
-        self.hover_time = None
-        for _panel, _ax, crosshair, tooltip in self.hover_widgets:
-            crosshair.set_visible(False)
-            tooltip.set_visible(False)
-        self._need_full = True
-
-    def _toggle_field_inspector(self) -> None:
-        if self.field_fig is not None:
-            self.plt.close(self.field_fig)
-            self._on_field_window_closed()
-            return
-
-        self.inspect_fields = True
-        self.field_fig = self.plt.figure(figsize=(12, 11), facecolor=self.palette["page"])
-        try:
-            self.field_fig.canvas.manager.set_window_title("Crawling Bot — complete stream field inspector")
-        except Exception:
-            pass
-        self.field_fig.suptitle("Current streamed sample · full firmware field table", x=0.04, y=0.985,
-                                ha="left", fontsize=13, color=self.palette["primary"])
-        self.field_fig.text(
-            0.04, 0.955,
-            "Values come from crawlingbot.ImuFrame.values. Missing/older-firmware columns are shown as n/a, never zero.",
-            ha="left", va="center", fontsize=8.5, color=self.palette["secondary"],
-        )
-        self.field_ax = self.field_fig.add_axes([0.04, 0.035, 0.92, 0.90])
-        self.field_ax.set_axis_off()
-        self.field_fig.canvas.mpl_connect("close_event", self._on_field_window_closed)
-        self._refresh_field_inspector()
-        try:
-            self.field_fig.show()
-        except Exception:
-            pass
-
-    def _on_field_window_closed(self, _event=None) -> None:
-        self.inspect_fields = False
-        self.field_fig = None
-        self.field_ax = None
-        self.field_table = None
-        self.field_names = []
-
-    def _refresh_field_inspector(self) -> None:
-        if self.field_fig is None:
-            return
-        latest_values = getattr(self.source, "latest_values", {})
-        names = list(dict.fromkeys((*DEFAULT_FIELDS, *latest_values.keys())))
-        if self.field_table is None or names != self.field_names:
-            self.field_names = names
-            self.field_ax.clear()
-            self.field_ax.set_axis_off()
-            rows = [[name, "n/a", FIELD_INFO.get(name, "Appended field not in this local schema map")]
-                    for name in names]
-            self.field_table = self.field_ax.table(
-                cellText=rows,
-                colLabels=("Field", "Current value", "Meaning / units"),
-                cellLoc="left", colLoc="left", loc="center",
-                colWidths=(0.17, 0.16, 0.67), bbox=[0.0, 0.0, 1.0, 1.0],
-            )
-            self.field_table.auto_set_font_size(False)
-            self.field_table.set_fontsize(8)
-            self.field_table.scale(1.0, 1.12)
-            for (row, _col), cell in self.field_table.get_celld().items():
-                cell.set_facecolor(self.palette["surface"] if row % 2 == 0 else self.palette["page"])
-                cell.set_edgecolor(self.palette["grid"])
-                cell.set_linewidth(0.5)
-                cell.PAD = 0.18
-                cell.get_text().set_color(self.palette["secondary"] if row == 0 else self.palette["primary"])
-
-        row = self.last_row
-        for index, name in enumerate(self.field_names, start=1):
-            if name in latest_values:
-                value = latest_values[name]
-            elif row is None:
-                value = float("nan")
-            elif name == "t_ms":
-                value = row[CH["t"]] * 1000.0
-            elif name in CH:
-                value = row[CH[name]]
-            else:
-                value = float("nan")
-            self.field_table[(index, 1)].get_text().set_text(_fmt(value, ".5g", ""))
-        self.field_fig.canvas.draw_idle()
 
     def _on_key(self, event) -> None:
         if event.key == " ":
@@ -726,8 +477,6 @@ class App:
         elif event.key == "m":
             self.preset = self.cfg.presets.next_name(self.preset)
             self._apply_ranges()
-        elif event.key == "i":
-            self._toggle_field_inspector()
         elif event.key == "z" and self.last_row is not None:
             self.zero = np.array([self.last_row[CH["px"]], self.last_row[CH["py"]]])
             self.zero_t = float(self.last_row[CH["t"]])
@@ -739,7 +488,6 @@ class App:
 
     def _set_sliders(self, down: int, up: int) -> None:
         for slider, value in ((self.sl_down, down), (self.sl_up, up)):
-            value = min(max(int(value), int(slider.valmin)), int(slider.valmax))
             slider.eventson = False
             slider.set_val(value)
             slider.eventson = True
@@ -790,8 +538,6 @@ class App:
         self.receiving_since = self.receiving_since or time.monotonic()
 
     def _handle_text(self, line: str) -> None:
-        if self.logger is not None:
-            self.logger.write_event(line)
         self.health.feed_line(line)
 
         result = self.console.feed_cal_result(line)
@@ -858,7 +604,6 @@ class App:
         last_time = self.ring.last_time()
         if last_time is None:
             return
-        self.plot_last_time = last_time
         window = self.cfg.window_steps[self.window_index]
         start = last_time - window
         view = self.ring.window(start)
@@ -901,8 +646,6 @@ class App:
         row = self.last_row
         self._refresh_scene(row)
         self._refresh_trail(row, last_time)
-        if self.hover_panel is not None and self.hover_time is not None:
-            self._render_hover(self.hover_panel, self.hover_time)
 
     def _unwrap_yaw(self) -> None:
         """Keep the newest buffer of yaw continuous across the ±180 wrap."""
@@ -947,11 +690,11 @@ class App:
 
         rate = row[CH["fgz"]] * cfg.euler_signs[2]
         if np.isfinite(rate) and rate > 2.0:
-            turning, color = f"↺ LEFT {rate:.0f}°/s", self.palette["status"]["warn"]
+            turning, color = f"↺ LEFT {rate:.0f}°/s", "#d98200"
         elif np.isfinite(rate) and rate < -2.0:
-            turning, color = f"↻ RIGHT {-rate:.0f}°/s", self.palette["status"]["warn"]
+            turning, color = f"↻ RIGHT {-rate:.0f}°/s", "#d98200"
         else:
-            turning, color = "not turning", self.palette["secondary"]
+            turning, color = "not turning", "0.45"
         self.t_turn.set_text(f"yaw {row[CH['yaw']]:+6.1f}°   {turning}")
         self.t_turn.set_color(color)
 
@@ -1014,27 +757,21 @@ class App:
     def _update_status(self, now: float) -> None:
         icon, summary = self.health.verdict
         state = FAIL if icon == "✗" else (WARN if icon == "!" else OK)
-        status_colors = self.palette["status"]
-        state_colors = {OK: status_colors["ok"], WARN: status_colors["warn"],
-                        FAIL: status_colors["fail"], UNKNOWN: status_colors["unknown"]}
         self.t_verdict.set_text(f"{icon}  {summary}")
-        self.t_verdict.set_color(state_colors[state])
+        self.t_verdict.set_color(STATE_COLORS[state])
 
         for key, icon_artist, label_artist, detail_artist in self.health_rows:
             check = self.health[key]
             icon_artist.set_text(check.icon)
-            icon_artist.set_color(state_colors[check.state])
+            icon_artist.set_color(STATE_COLORS[check.state])
             label_artist.set_text(check.label)
-            label_artist.set_color(self.palette["primary"] if check.state != UNKNOWN else self.palette["secondary"])
+            label_artist.set_color("0.15" if check.state != UNKNOWN else "0.55")
             detail_artist.set_text(check.detail[:46])
-            detail_artist.set_color(self.palette["secondary"])
 
         row = self.last_row
         if row is None:
-            self.t_summary.set_text("waiting for typed telemetry …")
+            self.t_summary.set_text("waiting for telemetry ...")
         else:
-            self.t_summary.set_fontsize(6.2)
-            self.t_summary.set_linespacing(1.05)
             dn = row[CH["px"]] - self.zero[0]
             dw = row[CH["py"]] - self.zero[1]
             east, north = -dw, dn
@@ -1046,36 +783,21 @@ class App:
             ) or "-"
             dt = row[CH["dt"]]
             loop_hz = 1.0 / dt if np.isfinite(dt) and dt > 0 else float("nan")
-            vector = lambda names, digits: "/".join(_fmt(row[CH[name]], f".{digits}f", "") for name in names)
-            body_accel = vector(("ax", "ay", "az"), 2)
-            linear_accel = vector(("lax", "lay", "laz"), 2)
-            magnetic = vector(("magx", "magy", "magz"), 1)
-            calibrated_bias = vector(("gbx", "gby", "gbz"), 3)
-            estimator_bias = vector(("ebx", "eby", "ebz"), 3)
-            snapshot = getattr(self.source, "snapshot", None)
-            cal_flag = "unknown" if snapshot is None else str(int(snapshot.calibrated))
-            legs = "not queried" if snapshot is None else (
-                f"d {snapshot.down}→{snapshot.down_target}  u {snapshot.up}→{snapshot.up_target}"
-                f"  moving={int(snapshot.servo_moving)}"
-            )
+            bias = row[CH["bias_norm"]]
+            acc_rms = row[CH["accel_rms_g"]]
+            mag_rms = row[CH["mag_rms_ut"]]
             self.t_summary.set_text(
-                f"rates 1/dt {_fmt(loop_hz, '.0f', 'Hz')} | FW {_fmt(row[CH['rate_hz']], '.0f', 'Hz')} | "
-                f"req {_fmt(self.health.requested_hz, '.0f', 'Hz')} | RX {self.rx_rate:.1f} | UI {self.draw_fps:.0f} fps\n"
-                f"state T {_fmt(row[CH['temp_c']], '.1f', '°C')} | move/still "
-                f"{_fmt(row[CH['moving']], '.0f', '')}/{_fmt(row[CH['still']], '.0f', '')} | "
-                f"trust diag {_fmt(row[CH['trust']], '.2f', '')} | fail {failing}\n"
-                f"accel body [{body_accel}] m/s² | linear unfiltered [{linear_accel}] m/s² | "
-                f"norm {_fmt(row[CH['acc_norm_g']], '.2f', 'g')} | stdA {_fmt(row[CH['stdA']], '.3f', 'g')}\n"
-                f"gyro cal [{vector(('gx', 'gy', 'gz'), 2)}]°/s | filtered [{vector(('fgx', 'fgy', 'fgz'), 2)}]°/s\n"
-                f"bias calibration [{calibrated_bias}]°/s | estimator [{estimator_bias}]°/s | "
-                f"norm {_fmt(row[CH['bias_norm']], '.3f', '°/s')} | seeded {_fmt(row[CH['est_init']], '.0f', '')}\n"
-                f"mag [{magnetic}] µT | norm {_fmt(row[CH['mag_norm']], '.1f', 'µT')} | "
-                f"fit {_fmt(row[CH['mag_fit']], '.0f', '')} | RMS {_fmt(row[CH['mag_rms_ut']], '.2f', 'µT')}\n"
-                f"att R/P/Y {_fmt(row[CH['roll']], '.1f', '')}/{_fmt(row[CH['pitch']], '.1f', '')}/{_fmt(row[CH['yaw']], '.1f', '')}° "
-                f"(magnetic estimate) | shadow {_fmt(row[CH['rollG']], '.1f', '')}/{_fmt(row[CH['pitchG']], '.1f', '')}°\n"
-                f"dead reckoning v [{vector(('vx', 'vy', 'vz'), 2)}] m/s | speed {_fmt(row[CH['speed']], '.2f', 'm/s')} | "
-                f"relative ΔE/ΔN {east:+.2f}/{north:+.2f} m | pz {_fmt(row[CH['pz']], '.2f', 'm')} (drifts)\n"
-                f"robot cal flag {cal_flag} | modeled servo angles {legs}"
+                f"imu {loop_hz:4.0f} Hz   rx {self.rx_rate:4.0f} Hz   draw {self.draw_fps:3.0f} fps\n"
+                f"temp {row[CH['temp_c']]:5.1f} °C   trust {row[CH['trust']]:.2f}   "
+                f"|a| {row[CH['a_norm']]:.2f} g   |v| {row[CH['speed']]:.2f} m/s\n"
+                f"moving {'YES' if row[CH['moving']] >= 0.5 else 'no '}   "
+                f"still {'YES' if row[CH['still']] >= 0.5 else 'no '}   "
+                f"fail: {failing}\n"
+                f"pos  ΔE {east:+8.3f}  ΔN {north:+8.3f} m   "
+                f"dist {math.hypot(east, north):.3f} m\n"
+                f"yaw {row[CH['yaw']]:+7.1f}°   "
+                f"bias {_fmt(bias, '.3f', 'deg/s')}   "
+                f"acc_rms {_fmt(acc_rms, '.4f', 'g')}   mag_rms {_fmt(mag_rms, '.2f', 'µT')}"
             )
         age = None if self.source.last_rx_at is None else now - self.source.last_rx_at
         status = "PAUSED" if self.paused else (
@@ -1085,15 +807,14 @@ class App:
             f"{status}   {self.source.state[:52]}   window {self.cfg.window_steps[self.window_index]}s   "
             f"{self.preset}"
         )
-        self.t_stream.set_color(self.palette["status"]["fail"] if status == "NO DATA" else self.palette["secondary"])
+        self.t_stream.set_color("#d62728" if status == "NO DATA" else "0.4")
 
     # ------------------------------------------------------------------- loop
     def tick(self) -> None:
         now = time.monotonic()
         self._drain()
         self._ensure_stream(now)
-        # Slider movement only selects a target; ACT is sent after an explicit click.
-        self._refresh_control_availability()
+        self._flush_sliders(now)
 
         timeout = self.console.poll_timeout()
         if timeout is not None:
@@ -1107,7 +828,6 @@ class App:
             self._last_slow = now
 
         self._update_status(now)
-        self._refresh_field_inspector()
         self.frames_drawn += 1
         if self._need_full:
             self._need_full = False
@@ -1206,8 +926,6 @@ class App:
             self._timer.stop()
         except Exception:
             pass
-        if self.field_fig is not None:
-            self.plt.close(self.field_fig)
         self.source.stop()
         if self.logger is not None:
             self.logger.close()

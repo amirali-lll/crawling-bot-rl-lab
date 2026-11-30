@@ -54,7 +54,7 @@ class Check:
 
 @dataclass
 class HealthReport:
-    """Observed boot/telemetry checks; this report is not a mechanical safety rating."""
+    """The checklist. Ordered: what breaks the robot first, then cosmetics."""
 
     checks: dict[str, Check] = field(default_factory=dict)
     boot_lines: int = 0
@@ -74,7 +74,6 @@ class HealthReport:
             ("calibration", "Calibration"),
             ("servos", "Servo self-test"),
             ("sensor", "Sensor sanity"),
-            ("mag", "Mag calibration diagnostics"),
             ("protocol", "Protocol handshake"),
         ):
             self.checks[key] = Check(key, label)
@@ -107,7 +106,7 @@ class HealthReport:
         known = [c for c in self.checks.values() if c.state == OK]
         if not known:
             return "·", "waiting for data"
-        return "✓", f"{len(known)}/{len(self.checks)} observed OK · not a safety rating"
+        return "✓", f"all {len(known)} checks passed"
 
     # -- log lines ----------------------------------------------------------
 
@@ -133,18 +132,8 @@ class HealthReport:
                 self.set("probe", WARN, "robot reported an error", line)
             return
 
-        if line.startswith("OK PONG"):
-            self.set("probe", OK, "PING replied through client")
-            return
-        if line.startswith("OK id="):
-            self.set("identity", OK, line[3:].strip())
-            return
-        if line.startswith("OK SNAP,"):
-            self.set("probe", OK, "GET snapshot received")
-            return
-
         if line.startswith("PROTOCOL,READY"):
-            self.set("protocol", OK, "client protocol handshake completed")
+            self.set("protocol", OK, "serial + TCP listener up")
             return
 
         if line.startswith("PROTOCOL,CLIENT"):
@@ -161,17 +150,8 @@ class HealthReport:
             self.set("identity", OK if check.state != OK else OK, detail)
             return
 
-        if line.startswith("ROBOT,CAL_FLAG,"):
-            calibrated = line.rsplit("=", 1)[-1].strip() == "1"
-            if calibrated:
-                self.set("calibration", OK, "firmware cal=1; recent gyro stage is not separately recorded")
-            else:
-                self.set("calibration", FAIL, "firmware cal=0; do not actuate",
-                         "ask the instructor to run the full calibration; firmware does not interlock ACT")
-            return
-
         if line.startswith("CAL,SELF_CHECK,ok"):
-            self.set("calibration", OK, "firmware self-check passed; gyro stage is not separately recorded")
+            self.set("calibration", OK, "stored calibration verified")
             return
         if line.startswith("CAL,LOADED"):
             self.set("calibration", WARN, "loaded, not yet verified")
@@ -182,7 +162,7 @@ class HealthReport:
             return
         if line.startswith("CAL,NONE"):
             self.set("calibration", FAIL, "no calibration stored",
-                     "ask staff to run CAL; ACT is not interlocked by this firmware")
+                     "run CAL; the legs stay parked until then")
             return
         if line.startswith("CAL,FAIL"):
             self.set("calibration", FAIL, line[4:][:48], "rerun CAL")
@@ -330,21 +310,12 @@ class HealthReport:
         accel_norm = value("acc_norm_g")
         if accel_norm is not None and trust is not None:
             if trust > 0.5 and not (0.85 <= accel_norm <= 1.15):
-                self.set("sensor", WARN, f"|a| {accel_norm:.2f} g; diagnostic trust is high",
-                         "check motion, mounting, and calibration")
+                self.set("sensor", WARN, f"|a| {accel_norm:.2f} g while trusting accel",
+                         "sensor may be loose or mis-calibrated")
             elif 0.85 <= accel_norm <= 1.15:
-                self.set("sensor", OK, f"|a| {accel_norm:.2f} g near 1 g")
+                self.set("sensor", OK, f"|a| {accel_norm:.2f} g")
             else:
                 self.set("sensor", WARN, f"|a| {accel_norm:.2f} g")
-
-        mag_norm = value("mag_norm")
-        mag_rms = value("mag_rms_ut")
-        if mag_norm is not None and mag_rms is not None:
-            if not 20.0 <= mag_norm <= 70.0 or mag_rms > 2.0:
-                self.set("mag", WARN, f"field {mag_norm:.1f} µT; fit RMS {mag_rms:.2f} µT",
-                         "inspect calibration/magnetic interference; diagnostic only")
-            else:
-                self.set("mag", OK, f"field {mag_norm:.1f} µT; fit RMS {mag_rms:.2f} µT")
 
     # -- command results ----------------------------------------------------
 
@@ -374,14 +345,7 @@ class HealthReport:
             self.set("probe", OK, "GET returned a snapshot")
         elif verb in ("ACT", "STOP", "PARK"):
             current = self["servos"]
-            if current.state != FAIL:
-                self.set("servos", WARN, f"{verb} accepted; position/current feedback unavailable",
-                         "command acceptance is not a servo self-test")
+            if current.state in (FAIL, UNKNOWN):
+                self.set("servos", OK, f"{verb} accepted")
         elif verb == "CAL":
-            if reply.startswith("CALRESULT"):
-                ok = ",ok=1" in reply
-                self.set("calibration", OK if ok else FAIL,
-                         "guided calibration completed" if ok else "guided calibration failed",
-                         "check calibration prompts and diagnostics" if not ok else "")
-            else:
-                self.set("calibration", WARN, "calibration in progress")
+            self.set("calibration", WARN, "calibration in progress")

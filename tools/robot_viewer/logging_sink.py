@@ -21,11 +21,8 @@ from .telemetry import CH, DEFAULT_FIELDS
 class Logger:
     def __init__(self, folder: str, prefix: str = "") -> None:
         Path(folder).mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
-        self.path = Path(folder) / f"robot_{stamp}.csv"
-        self.events_path = self.path.with_suffix(".events.log")
+        self.path = Path(folder) / f"robot_{datetime.now():%Y-%m-%d_%H-%M-%S}.csv"
         self._file = open(self.path, "w", encoding="utf-8")
-        self._events = open(self.events_path, "w", encoding="utf-8")
         self._prefix = f"{prefix}," if prefix else ""
         self._file.write("#" + ",".join(DEFAULT_FIELDS) + "\n")
         self._names = DEFAULT_FIELDS[1:]
@@ -44,15 +41,5 @@ class Logger:
             self._file.flush()
             self._last_flush = now
 
-    def write_event(self, line: str) -> None:
-        """Keep command/calibration/health text beside the full telemetry CSV."""
-        stamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
-        self._events.write(f"{stamp}\t{line.rstrip()}\n")
-        if time.monotonic() - self._last_flush > 1.0:
-            self._events.flush()
-            self._file.flush()
-            self._last_flush = time.monotonic()
-
     def close(self) -> None:
         self._file.close()
-        self._events.close()

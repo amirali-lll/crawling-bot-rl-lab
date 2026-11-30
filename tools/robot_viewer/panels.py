@@ -27,8 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-# Validated categorical slots, shared with the 3D body so each axis keeps its hue.
-X_C, Y_C, Z_C = "#257de0", "#f47230", "#00b894"
+# Axis colours, shared with the 3D box so a red line always means X.
+X_C, Y_C, Z_C = "#d62728", "#2ca02c", "#1f77b4"
 FAINT = dict(alpha=0.28, lw=0.8)
 
 
@@ -71,12 +71,12 @@ def _accel():
         "m/s²",
         (0, 0),
         [
-            Line("flax", "x filtered", X_C),
-            Line("flay", "y filtered", Y_C),
-            Line("flaz", "z filtered", Z_C),
-            Line("lax", "_x unfiltered", X_C, **FAINT),
-            Line("lay", "_y unfiltered", Y_C, **FAINT),
-            Line("laz", "_z unfiltered", Z_C, **FAINT),
+            Line("flax", "x (filtered)", X_C),
+            Line("flay", "y (filtered)", Y_C),
+            Line("flaz", "z (filtered)", Z_C),
+            Line("lax", "_x raw", X_C, **FAINT),
+            Line("lay", "_y raw", Y_C, **FAINT),
+            Line("laz", "_z raw", Z_C, **FAINT),
         ],
         range_key="acc",
         legend_cols=3,
@@ -85,16 +85,16 @@ def _accel():
 
 def _gyro():
     return Panel(
-        "Gyroscope (filtered diagnostics solid; calibrated unfiltered faint)",
+        "Gyroscope",
         "deg/s",
         (0, 1),
         [
-            Line("fgx", "x filtered", X_C),
-            Line("fgy", "y filtered", Y_C),
-            Line("fgz", "z filtered", Z_C),
-            Line("gx", "_x unfiltered", X_C, **FAINT),
-            Line("gy", "_y unfiltered", Y_C, **FAINT),
-            Line("gz", "_z unfiltered", Z_C, **FAINT),
+            Line("fgx", "x", X_C),
+            Line("fgy", "y", Y_C),
+            Line("fgz", "z", Z_C),
+            Line("gx", "_x raw", X_C, **FAINT),
+            Line("gy", "_y raw", Y_C, **FAINT),
+            Line("gz", "_z raw", Z_C, **FAINT),
         ],
         range_key="gyro",
         legend_cols=3,
@@ -126,16 +126,16 @@ def _attitude():
 
 def _state():
     return Panel(
-        "State: still, moving, diagnostic trust, and failing checks",
+        "State: still, moving, trust, and whether a check fails",
         "0 / 1",
         (1, 1),
         [
-            Line("still_on", "STILL", "#0aac23", lw=2.2, step=True),
-            Line("moving", "moving", "#fbb315", lw=1.6, step=True),
-            Line("trust", "trust (diagnostic)", X_C, lw=1.4),
+            Line("still_on", "STILL", "#2ca02c", lw=2.2, step=True),
+            Line("moving", "moving", "#e08a00", lw=1.6, step=True),
+            Line("trust", "trust", "#7b3fa0", lw=1.4),
             # Sits just above the 'yes' band; which check fails is named in the
             # live-state text so this stays one readable line.
-            Line("fail_any", "a check failing", "#dc3c3d", lw=2.0, step=True,
+            Line("fail_any", "a check failing", "#c0392b", lw=2.0, step=True,
                  scale=0.16, offset=1.12),
         ],
         ylim=(-0.05, 1.42),
@@ -153,7 +153,7 @@ def _velocity():
             Line("vx", "x", X_C),
             Line("vy", "y", Y_C),
             Line("vz", "z", Z_C),
-            Line("speed", "|v|", "#666666", lw=1.0, ls="--"),
+            Line("speed", "|v|", "k", lw=1.0, ls="--"),
         ],
         range_key="vel",
     )
@@ -161,19 +161,20 @@ def _velocity():
 
 def _health():
     return Panel(
-        "Gyro bias: calibration (dashed) vs estimator (solid)",
+        "Estimator bias and calibration health",
         "deg/s",
         (2, 1),
         [
-            Line("ebx", "estimator X", X_C),
-            Line("eby", "estimator Y", Y_C),
-            Line("ebz", "estimator Z", Z_C),
-            Line("gbx", "cal X", X_C, ls="--", alpha=0.65, lw=1.0),
-            Line("gby", "cal Y", Y_C, ls="--", alpha=0.65, lw=1.0),
-            Line("gbz", "cal Z", Z_C, ls="--", alpha=0.65, lw=1.0),
-            Line("bias_norm", "|estimator bias|", "#666666", lw=1.0, ls=":"),
+            Line("ebx", "bias x", X_C, alpha=0.8),
+            Line("eby", "bias y", Y_C, alpha=0.8),
+            Line("ebz", "bias z", Z_C, alpha=0.8),
+            Line("bias_norm", "|bias|", "k", lw=1.0, ls="--"),
+            Line("accel_rms_g", "accel rms (g)", "#e08a00", axis="right"),
+            Line("mag_rms_ut", "mag rms (µT)", "#8c5bbf", axis="right"),
         ],
         range_key="bias",
+        right_label="residual  (g, µT)",
+        right_ylim=(0.0, 40.0),
     )
 
 

@@ -1,14 +1,25 @@
-"""Non-live sources for the robot dashboard: synthetic demo and CSV replay.
+"""Where data comes from: serial, TCP, demo and replay.
 
-Live serial/TCP data and commands are handled by ``library_source.py`` through
-the public ``crawlingbot.Robot`` API. Demo/replay emit the same in-memory channel
-rows but deliberately do not accept commands.
+Every source runs in a background thread and pushes two kinds of message into
+one queue:
+
+* a parsed telemetry row (``np.ndarray``), and
+* a raw non-telemetry line (``str``) — boot banners, ``HEALTH,``/``CAL,``/
+  ``PROTOCOL,`` diagnostics — which the health panel interprets.
+
+Commands travel the other way through ``send()``. Only serial and TCP can send;
+demo and replay report that they cannot instead of silently dropping commands.
+
+The robot's wire protocol may interleave a command reply (``OK``/``ERR``) with
+telemetry, so replies are forwarded as strings too and the console picks them up
+by prefix.
 """
 
 from __future__ import annotations
 
 import math
 import queue
+import socket
 import threading
 import time
 from pathlib import Path
@@ -17,6 +28,11 @@ from typing import Optional
 import numpy as np
 
 from .telemetry import N_CH, CH, LineParser, finish_row
+
+DEFAULT_TCP_PORT = 4242
+DEFAULT_HOST = "192.168.4.1"
+RX_STALL_S = 1.0
+
 
 class Source(threading.Thread):
     """Base class: owns the thread, the command queue and the rx counters."""
@@ -139,6 +155,93 @@ def find_serial_port() -> Optional[str]:
     return None
 
 
+class SerialSource(Source):
+    """USB serial at ``cfg.baud`` (USB-CDC ignores the rate, a UART does not)."""
+
+    accepts_commands = True
+
+    def run(self) -> None:
+        try:
+            import serial
+        except ImportError:
+            self.state = "pyserial missing: pip install pyserial"
+            return
+
+        while not self.stop_event.is_set():
+            port = self.cfg.port if self.cfg.port != "auto" else find_serial_port()
+            if not port:
+                self.state = "no serial port found (retrying)"
+                self.stop_event.wait(1.0)
+                continue
+            try:
+                with serial.Serial(port, self.cfg.baud, timeout=0.05,
+                                   rtscts=False, dsrdtr=False) as port_handle:
+                    # One telemetry line is ~440 B, which does not fit the
+                    # default 256 B receive buffer, so a burst is always split.
+                    # Ask the driver for more and keep the read loop tight.
+                    try:
+                        port_handle.set_buffer_size(rx_size=8192, tx_size=8192)
+                    except (AttributeError, OSError):
+                        pass
+                    self.state = f"serial {port} @ {self.cfg.baud}"
+                    self.connected = True
+                    buffer = b""
+                    while not self.stop_event.is_set():
+                        self.drain_commands(port_handle.write)
+                        chunk = port_handle.read(max(1, port_handle.in_waiting))
+                        if not chunk:
+                            continue
+                        buffer += chunk
+                        *lines, buffer = buffer.split(b"\n")
+                        for raw in lines:
+                            self.handle_line(raw.decode("ascii", "ignore"))
+                        if len(buffer) > 65536:  # a partial line that never ends
+                            buffer = b""
+            except (OSError, Exception) as exc:  # serial.SerialException is an OSError
+                if self.stop_event.is_set():
+                    return
+                self.connected = False
+                self.state = f"serial error: {str(exc)[:44]}"
+                self.stop_event.wait(1.0)
+
+
+class TcpSource(Source):
+    """TCP to ``cfg.host:cfg.port`` — the protocol's network transport."""
+
+    accepts_commands = True
+
+    def run(self) -> None:
+        while not self.stop_event.is_set():
+            host = self.cfg.host
+            port = self.cfg.tcp_port
+            try:
+                with socket.create_connection((host, port), timeout=3.0) as sock:
+                    sock.settimeout(0.05)
+                    self.state = f"tcp {host}:{port}"
+                    self.connected = True
+                    buffer = b""
+                    while not self.stop_event.is_set():
+                        self.drain_commands(sock.sendall)
+                        try:
+                            chunk = sock.recv(8192)
+                        except socket.timeout:
+                            continue
+                        if not chunk:
+                            raise ConnectionError("robot closed the connection")
+                        buffer += chunk
+                        *lines, buffer = buffer.split(b"\n")
+                        for raw in lines:
+                            self.handle_line(raw.decode("ascii", "ignore"))
+                        if len(buffer) > 65536:
+                            buffer = b""
+            except OSError as exc:
+                self.connected = False
+                if self.stop_event.is_set():
+                    return
+                self.state = f"tcp: {str(exc)[:44]} (retrying)"
+                self.stop_event.wait(1.5)
+
+
 class DemoSource(Source):
     """Synthetic robot: still -> crawling -> still -> tilt, repeating every 12 s.
 
@@ -171,13 +274,11 @@ class DemoSource(Source):
         self._banners()
 
         rng = np.random.default_rng(7)
-        rate = 200.0
+        rate = 100.0
         dt = 1.0 / rate
         start = time.monotonic()
         produced = 0
         low_pass = np.zeros(3)
-        filtered_gyro = np.zeros(3)
-        calibration_gyro_bias = np.array([0.12, -0.08, 0.04])
         velocity = np.zeros(3)
         position = np.zeros(3)
         previous_attitude = np.array([0.0, 5.0, -172.0])
@@ -213,13 +314,7 @@ class DemoSource(Source):
                 delta = attitude - previous_attitude
                 delta[2] = (delta[2] + 180) % 360 - 180
                 previous_attitude = attitude
-                gyro_calibrated = delta * rate + rng.normal(0, 3.0 if moving else 0.4, 3)
-                filtered_gyro += 0.2 * (gyro_calibrated - filtered_gyro)
-                magnetometer = np.array([
-                    22.0 + 1.5 * math.sin(0.1 * t),
-                    -8.0 + 1.0 * math.cos(0.13 * t),
-                    40.0 + 1.2 * math.sin(0.07 * t),
-                ])
+                gyro_raw = delta * rate + rng.normal(0, 3.0 if moving else 0.4, 3)
 
                 still_count = still_count + 1 if (not moving and tilt == 0.0) else 0
                 still = still_count > 30
@@ -231,13 +326,11 @@ class DemoSource(Source):
                 values = {
                     "t": t,
                     "dt": 0.005,
-                    "ax": accel_raw[0], "ay": accel_raw[1], "az": 9.8 + accel_raw[2],
+                    "ax": low_pass[0], "ay": low_pass[1], "az": 9.8 + low_pass[2],
                     "lax": accel_raw[0], "lay": accel_raw[1], "laz": accel_raw[2],
                     "flax": low_pass[0], "flay": low_pass[1], "flaz": low_pass[2],
-                    "gx": gyro_calibrated[0], "gy": gyro_calibrated[1], "gz": gyro_calibrated[2],
-                    "gbx": calibration_gyro_bias[0], "gby": calibration_gyro_bias[1], "gbz": calibration_gyro_bias[2],
-                    "fgx": filtered_gyro[0], "fgy": filtered_gyro[1], "fgz": filtered_gyro[2],
-                    "magx": magnetometer[0], "magy": magnetometer[1], "magz": magnetometer[2],
+                    "gx": gyro_raw[0], "gy": gyro_raw[1], "gz": gyro_raw[2],
+                    "fgx": gyro_raw[0] * 0.8, "fgy": gyro_raw[1] * 0.8, "fgz": gyro_raw[2] * 0.8,
                     "roll": attitude[0], "pitch": attitude[1], "yaw": attitude[2],
                     "rollG": attitude[0] + 0.2 * math.sin(0.4 * t),
                     "pitchG": attitude[1] + 0.5 * math.sin(0.2 * t),
@@ -253,8 +346,8 @@ class DemoSource(Source):
                     "eby": -0.02 + 0.02 * math.sin(0.13 * t),
                     "ebz": 0.05 * math.sin(0.07 * t),
                     "rate_hz": 199.0,
-                    "acc_norm_g": float(np.linalg.norm([accel_raw[0], accel_raw[1], 9.8 + accel_raw[2]]) / 9.80665),
-                    "mag_norm": float(np.linalg.norm(magnetometer)),
+                    "acc_norm_g": 1.0,
+                    "mag_norm": 48.0,
                     "accel_rms_g": 0.004,
                     "mag_rms_ut": 0.8,
                     "mag_fit": 2,

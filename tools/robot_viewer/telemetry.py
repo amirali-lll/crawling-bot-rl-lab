@@ -46,60 +46,6 @@ DEFAULT_FIELDS: tuple[str, ...] = (
     "est_init",
 )
 
-# Compact field descriptions for the dashboard's all-fields inspector.
-FIELD_INFO: dict[str, str] = {
-    "t_ms": "Firmware millis timestamp since boot (ms)",
-    "dt": "IMU sample interval (s)",
-    "ax": "Calibrated body acceleration; includes gravity (m/s²)",
-    "ay": "Calibrated body acceleration; includes gravity (m/s²)",
-    "az": "Calibrated body acceleration; includes gravity (m/s²)",
-    "lax": "Unfiltered gravity-compensated acceleration; yaw held at zero (m/s²)",
-    "lay": "Unfiltered gravity-compensated acceleration; yaw held at zero (m/s²)",
-    "laz": "Unfiltered gravity-compensated acceleration; yaw held at zero (m/s²)",
-    "flax": "7.5 Hz low-pass gravity-compensated acceleration (m/s²)",
-    "flay": "7.5 Hz low-pass gravity-compensated acceleration (m/s²)",
-    "flaz": "7.5 Hz low-pass gravity-compensated acceleration (m/s²)",
-    "gx": "Calibrated, bias-corrected body gyro (deg/s)",
-    "gy": "Calibrated, bias-corrected body gyro (deg/s)",
-    "gz": "Calibrated, bias-corrected body gyro (deg/s)",
-    "gbx": "Calibration gyro bias (deg/s)",
-    "gby": "Calibration gyro bias (deg/s)",
-    "gbz": "Calibration gyro bias (deg/s)",
-    "fgx": "Filtered gyro diagnostic (deg/s)",
-    "fgy": "Filtered gyro diagnostic (deg/s)",
-    "fgz": "Filtered gyro diagnostic (deg/s)",
-    "magx": "Calibrated body-frame magnetometer (µT)",
-    "magy": "Calibrated body-frame magnetometer (µT)",
-    "magz": "Calibrated body-frame magnetometer (µT)",
-    "roll": "Estimated Euler roll (deg)",
-    "pitch": "Estimated Euler pitch (deg)",
-    "yaw": "Estimated magnetic yaw (deg; not true-north ground truth)",
-    "vx": "Dead-reckoned velocity; drifts (m/s)",
-    "vy": "Dead-reckoned velocity; drifts (m/s)",
-    "vz": "Dead-reckoned vertical velocity; planar mode forces zero (m/s)",
-    "px": "Dead-reckoned position; relative and drifting (m)",
-    "py": "Dead-reckoned position; relative and drifting (m)",
-    "pz": "Dead-reckoned vertical position; planar mode forces zero (m)",
-    "temp_c": "IMU die temperature (°C)",
-    "moving": "Firmware movement flag (0/1)",
-    "still": "Firmware stillness flag (0/1)",
-    "still_failure_mask": "Bit mask: 0 accel norm; 1 gyro rate; 2 accel spread",
-    "stdA": "Acceleration-vector std-dev over still window (g)",
-    "trust": "Smoothed diagnostic target; not the current fusion weight (0–1)",
-    "rollG": "Gyro-only shadow roll; drift diagnostic (deg)",
-    "pitchG": "Gyro-only shadow pitch; drift diagnostic (deg)",
-    "ebx": "Estimator integral gyro-bias estimate (deg/s)",
-    "eby": "Estimator integral gyro-bias estimate (deg/s)",
-    "ebz": "Estimator integral gyro-bias estimate (deg/s)",
-    "acc_norm_g": "Calibrated acceleration-vector magnitude (g)",
-    "mag_norm": "Calibrated magnetic-field magnitude (µT)",
-    "rate_hz": "Measured IMU task sample rate (Hz)",
-    "accel_rms_g": "Accelerometer calibration-fit residual; diagnostic (g)",
-    "mag_rms_ut": "Magnetometer calibration-fit residual; diagnostic (µT)",
-    "mag_fit": "Fit code: 0 none, 1 sphere, 2 ellipsoid",
-    "est_init": "Attitude estimator initialized flag (0/1)",
-}
-
 # Bit meanings of still_failure_mask, from lib/IMU/AHRS.cpp.
 STILL_FAIL_BITS = {
     0: "accel norm",
@@ -140,10 +86,7 @@ def make_colmap(names: Sequence[str]):
 def finish_row(row: np.ndarray) -> np.ndarray:
     """Fill the derived channels for one sample row."""
     velocity = row[[CH["vx"], CH["vy"], CH["vz"]]]
-    row[CH["speed"]] = (
-        math.sqrt(float(np.sum(velocity * velocity)))
-        if np.isfinite(velocity).all() else float("nan")
-    )
+    row[CH["speed"]] = math.sqrt(float(np.nansum(velocity * velocity)))
 
     accel = row[[CH["ax"], CH["ay"], CH["az"]]]
     row[CH["a_norm"]] = (
